@@ -120,11 +120,18 @@ jobs:
       - name: Build installers
         run: ${{ matrix.bundle }}
 
+      # The installers are uploaded so the `release` job can attach them to
+      # the GitHub Release, and that download happens in the same run — so the
+      # artifacts only have to survive until the run ends. Retention defaults
+      # to 90 days, which kept every past release's three installers in the
+      # repository (364 MB per run, and a workflow_dispatch run publishes no
+      # release at all). A release would then break the next one.
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: ${{ matrix.paths }}
+          retention-days: 1
 
   publish-plugin:
     name: Publish the sandbox plugin
@@ -332,3 +339,42 @@ jobs:
               --title "$tag" \
               --generate-notes
           fi
+
+  cleanup:
+    name: Delete this run's artifacts
+    # The installers are transport, not the deliverable: the release job
+    # downloads them and attaches them to the GitHub Release, and those
+    # release assets are what a user downloads. The workflow artifacts that
+    # sit next to them are 364 MB per run, and they outlived the run by the
+    # default 90 days — so this repository was holding 2.7 GB of artifacts
+    # that nothing read.
+    #
+    # A failed release keeps its artifacts: they are what a retry needs, and
+    # they expire on their own (retention-days: 1) anyway. `build` is checked
+    # separately because `release` is skipped for two different reasons — a
+    # dispatch run (nothing to publish, so the artifacts are waste) and a
+    # failed build (the artifacts are partial and worth keeping).
+    needs: [build, release]
+    if: always() && needs.build.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-22.04
+    permissions:
+      # Job-level `permissions` replaces the workflow-level block, so this job
+      # asks for exactly what it uses: artifact deletion. It needs no
+      # repository contents and no id-token.
+      actions: write
+    steps:
+      - name: Delete the artifacts this run uploaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # Only this run's artifacts. A `workflow_dispatch` run uploads the
+          # same three installers and publishes no release, so its artifacts
+          # are pure waste; a tag run's are redundant once the release
+          # assets exist.
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[].id' | while read -r id; do
+              gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"
+              echo "deleted artifact $id"
+            done
