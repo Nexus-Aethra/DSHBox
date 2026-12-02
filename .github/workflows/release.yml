@@ -373,8 +373,31 @@ jobs:
           # same three installers and publishes no release, so its artifacts
           # are pure waste; a tag run's are redundant once the release
           # assets exist.
-          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
-            --jq '.artifacts[].id' | while read -r id; do
-              gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"
+          #
+          # Two failure modes, both handled explicitly:
+          #   - The list call fails (rate limit/5xx) -> abort with an error.
+          #     In a pipeline that failure is swallowed: `gh api ... | while`
+          #     exits 0 when gh fails, so the job would report success while
+          #     having deleted nothing.
+          #   - One DELETE fails (404 = already gone/expired) -> warn and keep
+          #     going. The runner's default shell is `bash -e`, so an
+          #     unguarded failure strands every artifact after it.
+          if ! ids=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[].id'); then
+            echo "::error::could not list this run's artifacts - nothing deleted"
+            exit 1
+          fi
+          if [ -z "$ids" ]; then
+            echo "this run uploaded no artifacts"
+            exit 0
+          fi
+          while read -r id; do
+            if [ -z "$id" ]; then continue; fi
+            if out=$(gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id" 2>&1); then
               echo "deleted artifact $id"
-            done
+            elif printf '%s' "$out" | grep -q "HTTP 404"; then
+              echo "artifact $id is already gone (404), skipping"
+            else
+              echo "::warning::failed to delete artifact $id: $out"
+            fi
+          done <<< "$ids"
