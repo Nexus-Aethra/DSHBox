@@ -23,6 +23,12 @@
 /.bundle-tmp/
 .bundle-verify.log
 .e2e-*.log
+# An ad-hoc capture of a local build script's output -- the build stamp plus
+# whatever the build printed -- left at the repo root by the command that
+# redirected stdout there. It reappears on the next local build.
+/.s3.txt
+# Per-machine state (the XDG-style state dir). Never source.
+/.local/
 /src-tauri/*.dsh.tar.gz
 # ZCode session plans: ephemeral, regenerated every session.
 /.zcode/
